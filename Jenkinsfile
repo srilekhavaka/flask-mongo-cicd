@@ -175,7 +175,7 @@ pipeline {
                 if (env.CURRENT_STAGE in ['Deploy to EC2 via SSH', 'Health Check over TLS']) {
                     withCredentials([string(credentialsId: CRED_EC2_HOST, variable: 'SECRET_EC2_HOST')]) {
                         sshagent([CRED_EC2_KEY]) {
-                            sh 'ssh -o StrictHostKeyChecking=no -o ConnectTimeout=15 "$SECRET_EC2_HOST" "cd \'$APP_DIR\' && docker compose --env-file .env.prod logs --tail=40 web nginx" || true'
+                            sh 'ssh -o StrictHostKeyChecking=no -o ConnectTimeout=15 "$SECRET_EC2_HOST" "cd $APP_DIR && docker compose --env-file .env.prod logs --tail=40 web nginx" || true'
                         }
                     }
                 }
@@ -190,3 +190,4 @@ pipeline {
         }
     }
 }
+

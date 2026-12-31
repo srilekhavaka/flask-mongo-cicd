@@ -134,85 +134,89 @@ Production WSGI Server: Runs via gunicorn on internal port 8000 inside Docker ra
 ## 🔐 AWS Infrastructure Prerequisites
 AWS Infrastructure Prerequisites
 
-All AWS resources are provisioned in the same AWS Region:
-• Amazon ECR Repository (flask-mongo-app):
-	• Private repository configured to store Docker images tagged with each Git commit SHA (git rev-parse --short HEAD).
-• IAM Least-Privilege Permissions:
-	• EC2 IAM Instance Role (EC2-ECR-Pull-Role): Attached AmazonEC2ContainerRegistryReadOnly so EC2 pulls images from ECR via aws ecr get-login-password without static AWS credentials stored on disk.
-	• External Jenkins IAM User (jenkins-ecr-pusher): Programmatic access keys with AmazonEC2ContainerRegistryPowerUser stored in Jenkins Credentials to push built images to ECR.
-• Custom VPC & Networking (flask-vpc):
-	• VPC CIDR: 10.0.0.0/16 (DNS resolution & DNS hostnames enabled)
-	• Public Subnet: 10.0.0.0/20 (Auto-assign public IPv4 address enabled)
-	• Internet Gateway: flask-vpc-igw attached to flask-vpc
-	• Route Table: Public route 0.0.0.0/0 -> flask-vpc-igw
-• Security Group (flask-vpc-sg):
-	• Port 22 (SSH): Restricted strictly to the external Jenkins server's /32 public IP address (not 0.0.0.0/0) for automated SSH deployments.
-	• Port 80 (HTTP): Open to 0.0.0.0/0 for Let's Encrypt ACME HTTP-01 certificate validation and automatic HTTP-to-HTTPS redirects.
-	• Port 443 (HTTPS): Open to 0.0.0.0/0 for encrypted TLS traffic and Jenkins post-deploy /health verification.
-	• Internal Application & Database Ports (5000, 27017): Closed to the public internet; nginx, web, and mongo communicate strictly over Docker Compose's private internal network.
-• EC2 Instance (flask-mongo-server):
-	• Ubuntu Server 24.04 LTS (t3.small), 8 GB gp3 EBS volume, EC2-ECR-Pull-Role attached, RSA .pem key pair configured, and an attached Elastic IP (18.213.169.84) mapped to 18.213.169.84.sslip.io.
+## AWS Infrastructure Prerequisites
+
+All AWS resources are provisioned in the same AWS Region (`us-east-1`):
+
+- **Amazon ECR Repository (`flask-mongo-app`):**
+  - Private repository configured to store Docker images tagged with each Git commit SHA (`git rev-parse --short HEAD`).
+- **IAM Least-Privilege Permissions:**
+  - **EC2 IAM Instance Role (`EC2-ECR-Pull-Role`):** Attached `AmazonEC2ContainerRegistryReadOnly` so EC2 pulls images from ECR via `aws ecr get-login-password` without static AWS credentials stored on disk.
+  - **External Jenkins IAM User (`jenkins-ecr-pusher`):** Programmatic access keys (`AKIA...`) with `AmazonEC2ContainerRegistryPowerUser` stored in Jenkins Credentials to push built images to ECR.
+- **Custom VPC & Networking (`flask-vpc`):**
+  - **VPC CIDR:** `10.0.0.0/16` (DNS resolution & DNS hostnames enabled)
+  - **Public Subnet:** `10.0.0.0/20` (Auto-assign public IPv4 address enabled)
+  - **Internet Gateway:** `flask-vpc-igw` attached to `flask-vpc`
+  - **Route Table:** Public route `0.0.0.0/0` -> `flask-vpc-igw`
+- **Security Group (`flask-vpc-sg`):**
+  - **Port 22 (SSH):** Restricted strictly to the external Jenkins server's `/32` public IP address and admin `/32` IP (not `0.0.0.0/0`) for automated SSH deployments.
+  - **Port 80 (HTTP):** Open to `0.0.0.0/0` for Let's Encrypt ACME HTTP-01 certificate validation and automatic HTTP-to-HTTPS redirects.
+  - **Port 443 (HTTPS):** Open to `0.0.0.0/0` for encrypted TLS traffic and Jenkins post-deploy `/health` verification.
+  - **Internal Application & Database Ports (`5000`, `27017`):** Closed to the public internet; `nginx`, `web`, and `mongo` communicate strictly over Docker Compose's private internal network.
+- **EC2 Instance (`flask-mongo-ec2`):**
+  - Ubuntu Server 24.04 LTS (`t3.small`), 8 GB gp3 EBS volume, `EC2-ECR-Pull-Role` attached, RSA `.pem` key pair configured, and an attached Elastic IP (`18.213.169.84`) mapped to `18.213.169.84.sslip.io`.
+
 
 ## EC2 Server Software & One-Time TLS Bootstrap
 
-1. Install Docker, Docker Compose v2, Git, and AWS CLI v2 on EC2:bash
-sudo apt-get update
-sudo apt-get install -y docker.io docker-compose-v2 unzip curl git
-sudo systemctl enable --now docker
-sudo usermod -aG docker ubuntu
-newgrp docker
+1. **Install Docker, Docker Compose v2, Git, and AWS CLI v2 on `flask-mongo-ec2`:**
+   ```bash
+   sudo apt-get update
+   sudo apt-get install -y docker.io docker-compose-v2 unzip curl git
+   sudo systemctl enable --now docker
+   sudo usermod -aG docker ubuntu
+   newgrp docker
 
-sudo snap install aws-cli --classic
-docker --version && docker compose version && aws --version && aws sts get-caller-identity
-Use code with caution.
+   sudo snap install aws-cli --classic
+   docker --version && docker compose version && aws --version && aws sts get-caller-identity
+   ```
+   
 2. Create Deployment Directory & Verify ECR Login:bash
-mkdir -p ~/app && cd ~/app
-aws ecr get-login-password --region <AWS_REGION> | docker login --username AWS --password-stdin <AWS_ACCOUNT_ID>.dkr.ecr.<AWS_REGION>.amazonaws.com
-Use code with caution.
+	```bash
+	mkdir -p ~/app && cd ~/app
+	aws ecr get-login-password --region <AWS_REGION> | docker login --username AWS --password-stdin <AWS_ACCOUNT_ID>.dkr.ecr.<AWS_REGION>.amazonaws.com
+	```
+
 3. One-Time Let's Encrypt Certificate Bootstrap:
-Populates the shared app_certbot_conf Docker volume with a trusted TLS certificate before Nginx starts:bash
+Populates the shared app_certbot_conf Docker volume with a trusted TLS certificate before Nginx starts:
+```bash
 docker run --rm -p 80:80 \
   -v app_certbot_conf:/etc/letsencrypt \
   -v app_certbot_www:/var/www/certbot \
   certbot/certbot certonly --standalone --non-interactive \
   -d 18.213.169.84.sslip.io --register-unsafely-without-email --agree-tos
-Use code with caution.
+  ```
+
 
 ## Configuring Pipeline Secrets & Triggers
 
-Zero secrets, keys, or .env files are committed to Git (enforced via .gitignore and .dockerignore). Add all secrets under Manage Jenkins -> Credentials -> System -> (global):
+All sensitive values stay out of Git via `.gitignore` and `.dockerignore`. Store these 10 global entries under **Manage Jenkins -> Credentials -> System -> (global)**:
 
-Credential ID	Jenkins Kind	Value / Purpose
-ec2-ssh-key
-	SSH Username with private key	Username: ubuntu; Private Key: EC2 .pem private key
-aws-ecr-creds
-	AWS Credentials	jenkins-ecr-pusher Access Key ID and Secret Access Key
-ec2-host
-	Secret text	ubuntu@18.213.169.84
-ec2-health-url
-	Secret text	https://sslip.io
-mongo-uri-prod
-	Secret text	mongodb://admin:<PASSWORD>@mongo:27017/studentdb?authSource=admin
-mongo-root-user
-	Secret text	admin
-mongo-root-pass
-	Secret text	Production MongoDB root password
-flask-secret-key
-	Secret text	64-character hex string generated via secrets.token_hex(32)
-
+- `srilekha-aws-account-id` (*Secret text*): 12-digit AWS account number.
+- `srilekha-aws-ecr-creds` (*AWS Credentials*): IAM user keys (`AKIA`) with ECR push access.
+- `srilekha-ec2-ssh-key` (*SSH Username with private key*): User `ubuntu` and EC2 `.pem` key.
+- `srilekha-ec2-host` (*Secret text*): Target SSH string `ubuntu@18.213.169.84`.
+- `srilekha-ec2-health-url` (*Secret text*): Live TLS endpoint `https://sslip.io`.
+- `srilekha-mongo-uri-prod`, `srilekha-mongo-root-user`, `srilekha-mongo-root-pass` (*Secret text*): Database credentials written to `.env.prod` on EC2.
+- `srilekha-flask-secret-key` (*Secret text*): Random 64-character hex application key.
+- `srilekha-gmail-app-password` (*Secret text*): 16-character Google App Password for SMTP alerts.
 
 ## Triggers & Notifications
 
-• Automatic GitHub Webhook Trigger: Pushing to main sends a webhook payload to http://<JENKINS_URL>/github-webhook/ (application/json, push events), automatically triggering the Jenkins job (*/main).
-• Customized Email Notifications: Uses Jenkins's server-configured SMTP settings under Manage Jenkins -> System -> E-mail Notification via the built-in mail(...) step:
-	• Success Email ([SUCCESS]): Includes the Git branch, commit SHA, full ECR image tag, updated EC2 target, and pipeline run URL.
-	• Failure Email ([FAILURE]): Identifies the exact stage that failed (Test (pytest), Build & Tag Image, Push to Amazon ECR, Deploy to EC2 via SSH, or Health Check over TLS), Git branch, commit SHA, and a direct link to the console logs.
+- **GitHub Webhook Trigger:**
+  - Pushing to `main` sends a JSON `push` payload to your Jenkins `/github-webhook/` URL and starts the job automatically.
+- **Automated Email Alerts:**
+  - Uses Python `smtplib.SMTP_SSL` (`gmail.com`, port `465`) authenticated with `srilekha-gmail-app-password`.
+  - **Success (`[SUCCESS]`):** Reports the branch, commit SHA, ECR image tag, target host, and build URL.
+  - **Failure (`[FAILURE]`):** Names the exact failed stage, branch, commit SHA, and direct console log URL.
 
 ## EC2 Deployment Connection Method (SSH vs. SSM)
 
-This pipeline uses SSH (sshagent + scp / ssh) to deploy updates to EC2.
-• Why SSH Was Chosen: Because the Jenkins server runs externally outside of AWS, SSH provides a direct, reliable connection using standard Linux tooling (scp to sync docker-compose.yml and nginx/default.conf, and ssh to write .env.prod and execute docker compose pull / up -d). It requires only the Jenkins SSH Agent plugin and an EC2 .pem key pair, without needing to configure IAM SSM permissions or poll asynchronous aws ssm send-command execution IDs.
-• Security Mitigation: Inbound TCP 22 in flask-vpc-sg is locked down strictly to the Jenkins server's /32 IP address rather than 0.0.0.0/0. (For environments requiring zero open SSH ports, AWS Systems Manager Run Command (aws ssm send-command) with AmazonSSMManagedInstanceCore can replace the SSH step).
+- **Why SSH Was Selected:**
+  - Because Jenkins runs outside AWS, `sshagent` with `scp` and `ssh` transfers `docker-compose.yml` and `nginx/` directly, writes `.env.prod`, and restarts containers without polling asynchronous SSM commands.
+- **Security Hardening:**
+  - Inbound TCP `22` in `flask-vpc-sg` allows only the Jenkins outbound `/32` IP and admin `/32` IP instead of `0.0.0.0/0`.
+  - *(Note: AWS Systems Manager Run Command with `AmazonSSMManagedInstanceCore` can replace SSH if zero open inbound ports are required).*
 
 ## Reproducing a Deployment Manually (Without Jenkins)
 
@@ -221,7 +225,7 @@ If Jenkins is unavailable, you can test, build, push, and deploy a release manua
 Step 1: Run Tests, Build, and Push Image to Amazon ECR
 
 From the local repository root:
-bash
+```bash
 # 1. Run pytest locally
 MONGO_URI="mongodb://localhost:27017/testdb" SECRET_KEY="localtest" pytest -v
 
@@ -236,19 +240,19 @@ IMAGE_URI="${ECR_REGISTRY}/${ECR_REPO}:${GIT_SHA}"
 aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${ECR_REGISTRY}
 docker build -t ${IMAGE_URI} .
 docker push ${IMAGE_URI}
-Use code with caution.
+```
 
 Step 2: Sync Configuration Files to EC2
 
 (Ensure your current workstation IP is temporarily allowed on TCP 22 in flask-vpc-sg if restricted).
-bash
+```bash
 scp -r -i /path/to/key.pem docker-compose.yml nginx ubuntu@18.213.169.84:~/app/
-Use code with caution.
+```
 
 Step 3: Update .env.prod and Restart Containers on EC2
 
 SSH into the EC2 instance and deploy the new image tag:
-bash
+```bash
 ssh -i /path/to/key.pem ubuntu@18.213.169.84
 cd ~/app
 
@@ -261,15 +265,15 @@ aws ecr get-login-password --region us-east-1 | docker login --username AWS --pa
 docker compose --env-file .env.prod pull web
 docker compose --env-file .env.prod up -d --remove-orphans
 docker image prune -f
-Use code with caution.
+```
 
 Step 4: Verify Health & Reboot Persistence
 
 Confirm all containers (nginx, web, mongo) are up and /health returns HTTP 200 over HTTPS:
-bash
+```bash
 docker compose --env-file .env.prod ps
 curl -i https://sslip.io
-Use code with caution.
+```
 (All services in docker-compose.yml use restart: unless-stopped, ensuring automatic recovery after an EC2 reboot).
 
 ## Failure-Path Verification
@@ -278,6 +282,28 @@ To confirm the CI/CD quality gate and failure notifications work properly:
 1. Push a commit containing an intentionally failing test (e.g., assert 1 == 2) in tests/test_app.py.
 2. Confirm Jenkins halts at Test (pytest), does not build/push a broken image or deploy to EC2, and sends a [FAILURE] email naming Failed Stage: Test (pytest) with the commit SHA and console log link.
 3. Revert the failing commit and push to main to restore a green deployment.
+
+## Jenkins IAM User & Permissions
+
+- **Dedicated CI/CD IAM User (`jenkins-ecr-pusher`):**
+  - Created an IAM user with programmatic access keys (`AKIA...`) instead of temporary AWS SSO session tokens (`ASIA...`), which expire after a few hours.
+  - Attached `AmazonEC2ContainerRegistryPowerUser` so Jenkins can authenticate to ECR and push tagged Docker images without broad administrator privileges.
+- **EC2 Instance Role (`EC2-ECR-Pull-Role`):**
+  - Attached `AmazonEC2ContainerRegistryReadOnly` to `flask-mongo-ec2` so the server pulls images from ECR without storing static AWS credentials on disk.
+
+## Issues Resolved During Deployment
+
+- **ECR Authentication (`400 Bad Request` & Expired Tokens):**
+  - Replaced temporary SSO keys (`ASIA...`) with permanent `jenkins-ecr-pusher` IAM keys (`AKIA...`) and corrected `srilekha-aws-account-id` to store only the 12-digit numeric AWS Account ID.
+- **Container Startup (`gunicorn: executable file not found`):**
+  - Added `gunicorn` to `requirements.txt` so the production WSGI server runs inside the Docker container.
+- **EC2 SSH Timeout & Firewall Lock-Down:**
+  - Verified `flask-mongo-ec2` was in the running state and restricted TCP `22` in `flask-vpc-sg` strictly to the Jenkins outbound `/32` IP identified in `/var/log/auth.log` and the admin `/32` IP.
+- **TLS Health Check Redirect (`HTTP 301`) & Shell Loop:**
+  - Updated `srilekha-ec2-health-url` from `http://` to `https://sslip.io` and replaced Bash `{1..12}` brace expansion with `seq 1 12` for POSIX `/bin/sh` compatibility.
+- **Jenkins SMTP Timeout (`SocketTimeoutException`):**
+  - Replaced Jenkins's timed-out built-in mail relay with a Python `smtplib.SMTP_SSL` call (`gmail.com`, port `465`) authenticated via a Google App Password (`srilekha-gmail-app-password`).
+
 
 ## Notes
 

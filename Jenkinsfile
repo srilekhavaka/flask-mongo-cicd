@@ -8,9 +8,19 @@ pipeline {
     environment {
         AWS_REGION     = 'us-east-1'
         ECR_REPO       = 'flask-mongo-app'
-        ECR_REGISTRY   = "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
         APP_DIR        = '/home/ubuntu/app'
         NOTIFY_EMAIL   = 'vaka.srilekha@gmail.com'
+
+        // Update these IDs only if any credential in Jenkins lacks the 'srilekha-' prefix
+        CRED_ACCOUNT_ID = 'srilekha-aws-account-id'
+        CRED_AWS_ECR    = 'srilekha-aws-ecr-creds'
+        CRED_EC2_KEY    = 'srilekha-ec2-ssh-key'
+        CRED_EC2_HOST   = 'srilekha-ec2-host'
+        CRED_HEALTH_URL = 'srilekha-ec2-health-url'
+        CRED_MONGO_URI  = 'srilekha-mongo-uri-prod'
+        CRED_MONGO_USER = 'srilekha-mongo-root-user'
+        CRED_MONGO_PASS = 'srilekha-mongo-root-pass'
+        CRED_FLASK_KEY  = 'srilekha-flask-secret-key'
     }
 
     stages {
@@ -24,39 +34,41 @@ pipeline {
                     if (env.DEPLOY_BRANCH == 'HEAD') {
                         env.DEPLOY_BRANCH = env.BRANCH_NAME ?: 'main'
                     }
-                    env.ECR_REGISTRY  = "${SECRET_AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
-                    env.IMAGE_TAG     = "${env.GIT_SHA}"
-                    env.IMAGE_URI     = "${env.ECR_REGISTRY}/${ECR_REPO}:${env.IMAGE_TAG}"
+                    withCredentials([string(credentialsId: "${CRED_ACCOUNT_ID}", variable: 'SECRET_AWS_ACCOUNT_ID')]) {
+                        env.ECR_REGISTRY = "${SECRET_AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+                        env.IMAGE_TAG    = "${env.GIT_SHA}"
+                        env.IMAGE_URI    = "${env.ECR_REGISTRY}/${ECR_REPO}:${env.IMAGE_TAG}"
+                    }
                 }
             }
         }
 
         stage('Test (pytest)') {
-          steps {
-              script { env.CURRENT_STAGE = 'Test (pytest)' }
-              sh '''
-                  NET_NAME="ci-test-net-${BUILD_NUMBER}"
-                  MONGO_NAME="ci-test-mongo-${BUILD_NUMBER}"
-                  docker network create "$NET_NAME"
-                  docker run -d --name "$MONGO_NAME" --network "$NET_NAME" mongo:6
-                  sleep 5
-                  set +e
-                  docker run --rm \
-                    --network "$NET_NAME" \
-                    -v "$PWD":/app \
-                    -w /app \
-                    -e MONGO_URI="mongodb://${MONGO_NAME}:27017/testdb" \
-                    -e SECRET_KEY="ci-test-key" \
-                    python:3.10-slim \
-                    sh -c "pip install --no-cache-dir -r requirements.txt pytest && pytest -v"
-                  TEST_EXIT=$?
-                  set -e
-                  docker rm -f "$MONGO_NAME" || true
-                  docker network rm "$NET_NAME" || true
-                  exit $TEST_EXIT
-              '''
-          }
-      }
+            steps {
+                script { env.CURRENT_STAGE = 'Test (pytest)' }
+                sh '''
+                    NET_NAME="ci-test-net-${BUILD_NUMBER}"
+                    MONGO_NAME="ci-test-mongo-${BUILD_NUMBER}"
+                    docker network create "$NET_NAME"
+                    docker run -d --name "$MONGO_NAME" --network "$NET_NAME" mongo:6
+                    sleep 5
+                    set +e
+                    docker run --rm \
+                      --network "$NET_NAME" \
+                      -v "$PWD":/app \
+                      -w /app \
+                      -e MONGO_URI="mongodb://${MONGO_NAME}:27017/testdb" \
+                      -e SECRET_KEY="ci-test-key" \
+                      python:3.10-slim \
+                      sh -c "pip install --no-cache-dir -r requirements.txt pytest && pytest -v"
+                    TEST_EXIT=$?
+                    set -e
+                    docker rm -f "$MONGO_NAME" || true
+                    docker network rm "$NET_NAME" || true
+                    exit $TEST_EXIT
+                '''
+            }
+        }
 
         stage('Build & Tag Image') {
             steps {
@@ -70,7 +82,7 @@ pipeline {
         stage('Push to Amazon ECR') {
             steps {
                 script { env.CURRENT_STAGE = 'Push to Amazon ECR' }
-                withCredentials([[$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'aws-ecr-creds']]) {
+                withCredentials([[$class: 'AmazonWebServicesCredentialsBinding', credentialsId: "${CRED_AWS_ECR}"]]) {
                     sh """
                         aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${env.ECR_REGISTRY}
                         docker push ${env.IMAGE_URI}
@@ -79,32 +91,31 @@ pipeline {
             }
         }
 
-        stage('Deploy to EC2 via SSH') {
+                stage('Deploy to EC2 via SSH') {
             when {
                 expression { return env.DEPLOY_BRANCH == 'main' }
             }
             steps {
                 script { env.CURRENT_STAGE = 'Deploy to EC2 via SSH' }
                 withCredentials([
-                    string(credentialsId: 'ec2-host', variable: 'SECRET_EC2_HOST'),
-                    string(credentialsId: 'mongo-uri-prod', variable: 'SECRET_MONGO_URI'),
-                    string(credentialsId: 'mongo-root-user', variable: 'SECRET_MONGO_USER'),
-                    string(credentialsId: 'mongo-root-pass', variable: 'SECRET_MONGO_PASS'),
-                    string(credentialsId: 'flask-secret-key', variable: 'SECRET_FLASK_KEY')
+                    string(credentialsId: "${CRED_EC2_HOST}", variable: 'SECRET_EC2_HOST'),
+                    string(credentialsId: "${CRED_MONGO_URI}", variable: 'SECRET_MONGO_URI'),
+                    string(credentialsId: "${CRED_MONGO_USER}", variable: 'SECRET_MONGO_USER'),
+                    string(credentialsId: "${CRED_MONGO_PASS}", variable: 'SECRET_MONGO_PASS'),
+                    string(credentialsId: "${CRED_FLASK_KEY}", variable: 'SECRET_FLASK_KEY')
                 ]) {
                     script { env.TARGET_EC2 = SECRET_EC2_HOST }
-                    sshagent(['ec2-ssh-key']) {
+                    sshagent(["${CRED_EC2_KEY}"]) {
                         sh """
                             scp -r -o StrictHostKeyChecking=no docker-compose.yml nginx ${SECRET_EC2_HOST}:${APP_DIR}/
                             ssh -o StrictHostKeyChecking=no ${SECRET_EC2_HOST} '
                                 cd ${APP_DIR} &&
-                                cat << EOF > .env.prod
-                                MONGO_INITDB_ROOT_USERNAME=${SECRET_MONGO_USER}
-                                MONGO_INITDB_ROOT_PASSWORD=${SECRET_MONGO_PASS}
-                                MONGO_URI=${SECRET_MONGO_URI}
-                                SECRET_KEY=${SECRET_FLASK_KEY}
-                                IMAGE_URI=${env.IMAGE_URI}
-                                EOF
+                                printf "%s\\n" \
+                                  "MONGO_INITDB_ROOT_USERNAME=${SECRET_MONGO_USER}" \
+                                  "MONGO_INITDB_ROOT_PASSWORD=${SECRET_MONGO_PASS}" \
+                                  "MONGO_URI=${SECRET_MONGO_URI}" \
+                                  "SECRET_KEY=${SECRET_FLASK_KEY}" \
+                                  "IMAGE_URI=${env.IMAGE_URI}" > .env.prod &&
                                 chmod 600 .env.prod &&
                                 aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${env.ECR_REGISTRY} &&
                                 docker compose --env-file .env.prod pull web &&
@@ -123,7 +134,7 @@ pipeline {
             }
             steps {
                 script { env.CURRENT_STAGE = 'Health Check over TLS' }
-                withCredentials([string(credentialsId: 'ec2-health-url', variable: 'SECRET_HEALTH_URL')]) {
+                withCredentials([string(credentialsId: "${CRED_HEALTH_URL}", variable: 'SECRET_HEALTH_URL')]) {
                     script { env.TARGET_URL = SECRET_HEALTH_URL }
                     sh """
                         echo "Polling ${SECRET_HEALTH_URL}..."
@@ -158,7 +169,7 @@ pipeline {
                     - Outcome: SUCCESS
                     - Git Branch: ${env.DEPLOY_BRANCH}
                     - Git Commit SHA: ${env.GIT_SHA}
-                    - ECR Image Tag: ${env.IMAGE_URI}
+                    - ECR Image Tag: ${ECR_REPO}:${env.IMAGE_TAG}
                     - EC2 Target Updated: ${env.TARGET_EC2 ?: 'N/A'} (${env.TARGET_URL ?: 'N/A'})
                     - Pipeline Run: ${env.BUILD_URL}
                 """.stripIndent()
@@ -167,8 +178,8 @@ pipeline {
         failure {
             script {
                 if (env.CURRENT_STAGE in ['Deploy to EC2 via SSH', 'Health Check over TLS']) {
-                    withCredentials([string(credentialsId: 'ec2-host', variable: 'SECRET_EC2_HOST')]) {
-                        sshagent(['ec2-ssh-key']) {
+                    withCredentials([string(credentialsId: "${CRED_EC2_HOST}", variable: 'SECRET_EC2_HOST')]) {
+                        sshagent(["${CRED_EC2_KEY}"]) {
                             sh "ssh -o StrictHostKeyChecking=no ${SECRET_EC2_HOST} 'cd ${APP_DIR} && docker compose --env-file .env.prod logs --tail=40 web nginx' || true"
                         }
                     }
@@ -190,4 +201,3 @@ pipeline {
         }
     }
 }
-

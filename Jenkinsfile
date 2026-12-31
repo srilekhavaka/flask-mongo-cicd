@@ -7,8 +7,7 @@ pipeline {
 
     environment {
         AWS_REGION     = 'us-east-1'
-        AWS_ACCOUNT_ID = 'YOUR_AWS_ACCOUNT_ID'
-        ECR_REPO       = 'YOUR_ECR_REPO_NAME'
+        ECR_REPO       = 'flask-mongo-app'
         ECR_REGISTRY   = "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
         APP_DIR        = '/home/ubuntu/app'
         NOTIFY_EMAIL   = 'vaka.srilekha@gmail.com'
@@ -25,8 +24,9 @@ pipeline {
                     if (env.DEPLOY_BRANCH == 'HEAD') {
                         env.DEPLOY_BRANCH = env.BRANCH_NAME ?: 'main'
                     }
+                    env.ECR_REGISTRY  = "${SECRET_AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
                     env.IMAGE_TAG     = "${env.GIT_SHA}"
-                    env.IMAGE_URI     = "${ECR_REGISTRY}/${ECR_REPO}:${env.IMAGE_TAG}"
+                    env.IMAGE_URI     = "${env.ECR_REGISTRY}/${ECR_REPO}:${env.IMAGE_TAG}"
                 }
             }
         }
@@ -72,7 +72,7 @@ pipeline {
                 script { env.CURRENT_STAGE = 'Push to Amazon ECR' }
                 withCredentials([[$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'aws-ecr-creds']]) {
                     sh """
-                        aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${ECR_REGISTRY}
+                        aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${env.ECR_REGISTRY}
                         docker push ${env.IMAGE_URI}
                     """
                 }
@@ -106,7 +106,7 @@ pipeline {
                                 IMAGE_URI=${env.IMAGE_URI}
                                 EOF
                                 chmod 600 .env.prod &&
-                                aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${ECR_REGISTRY} &&
+                                aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${env.ECR_REGISTRY} &&
                                 docker compose --env-file .env.prod pull web &&
                                 docker compose --env-file .env.prod up -d --remove-orphans &&
                                 docker image prune -f

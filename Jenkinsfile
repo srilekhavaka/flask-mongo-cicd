@@ -35,13 +35,25 @@ pipeline {
           steps {
               script { env.CURRENT_STAGE = 'Test (pytest)' }
               sh '''
+                  NET_NAME="ci-test-net-${BUILD_NUMBER}"
+                  MONGO_NAME="ci-test-mongo-${BUILD_NUMBER}"
+                  docker network create "$NET_NAME"
+                  docker run -d --name "$MONGO_NAME" --network "$NET_NAME" mongo:6
+                  sleep 5
+                  set +e
                   docker run --rm \
+                    --network "$NET_NAME" \
                     -v "$PWD":/app \
                     -w /app \
-                    -e MONGO_URI="mongodb://localhost:27017/testdb" \
+                    -e MONGO_URI="mongodb://${MONGO_NAME}:27017/testdb" \
                     -e SECRET_KEY="ci-test-key" \
                     python:3.10-slim \
                     sh -c "pip install --no-cache-dir -r requirements.txt pytest && pytest -v"
+                  TEST_EXIT=$?
+                  set -e
+                  docker rm -f "$MONGO_NAME" || true
+                  docker network rm "$NET_NAME" || true
+                  exit $TEST_EXIT
               '''
           }
       }

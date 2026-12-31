@@ -23,6 +23,21 @@ def client():
     with app.app_context():
         mongo.cx.drop_database("test_student_db")
 
+def test_health_ok(client):
+    """Test health route returns success"""
+    resp = client.get("/health")
+    assert resp.status_code == 200
+    assert resp.json == {"status": "ok"}
+
+def test_health_not_found(client):
+    """Test wrong health route returns 404"""
+    resp = client.get("/healthz")  # wrong endpoint
+    assert resp.status_code == 404
+
+def test_health_wrong_method(client):
+    """Test POST to health route returns 405"""
+    resp = client.post("/health")  # POST not allowed
+    assert resp.status_code == 405
 
 def test_home_page(client):
     """Test if home page loads correctly"""

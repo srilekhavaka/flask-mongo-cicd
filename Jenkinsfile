@@ -1,0 +1,179 @@
+pipeline {
+    agent any
+
+    triggers {
+        githubPush()
+    }
+
+    environment {
+        AWS_REGION     = 'us-east-1'
+        AWS_ACCOUNT_ID = 'YOUR_AWS_ACCOUNT_ID'
+        ECR_REPO       = 'YOUR_ECR_REPO_NAME'
+        ECR_REGISTRY   = "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+        APP_DIR        = '/home/ubuntu/app'
+        NOTIFY_EMAIL   = 'vaka.srilekha@gmail.com'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                script { env.CURRENT_STAGE = 'Checkout' }
+                checkout scm
+                script {
+                    env.GIT_SHA       = sh(script: 'git rev-parse --short HEAD', returnStdout: true).trim()
+                    env.DEPLOY_BRANCH = sh(script: 'git rev-parse --abbrev-ref HEAD', returnStdout: true).trim()
+                    if (env.DEPLOY_BRANCH == 'HEAD') {
+                        env.DEPLOY_BRANCH = env.BRANCH_NAME ?: 'main'
+                    }
+                    env.IMAGE_TAG     = "${env.GIT_SHA}"
+                    env.IMAGE_URI     = "${ECR_REGISTRY}/${ECR_REPO}:${env.IMAGE_TAG}"
+                }
+            }
+        }
+
+        stage('Test (pytest)') {
+            steps {
+                script { env.CURRENT_STAGE = 'Test (pytest)' }
+                sh '''
+                    python3 -m venv venv
+                    . venv/bin/activate
+                    pip install --upgrade pip
+                    pip install -r requirements.txt pytest
+                    MONGO_URI="mongodb://localhost:27017/testdb" SECRET_KEY="ci-test-key" pytest -v
+                '''
+            }
+        }
+
+        stage('Build & Tag Image') {
+            steps {
+                script { env.CURRENT_STAGE = 'Build & Tag Image' }
+                sh """
+                    docker build -t ${env.IMAGE_URI} .
+                """
+            }
+        }
+
+        stage('Push to Amazon ECR') {
+            steps {
+                script { env.CURRENT_STAGE = 'Push to Amazon ECR' }
+                withCredentials([[$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'aws-ecr-creds']]) {
+                    sh """
+                        aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${ECR_REGISTRY}
+                        docker push ${env.IMAGE_URI}
+                    """
+                }
+            }
+        }
+
+        stage('Deploy to EC2 via SSH') {
+            when {
+                expression { return env.DEPLOY_BRANCH == 'main' }
+            }
+            steps {
+                script { env.CURRENT_STAGE = 'Deploy to EC2 via SSH' }
+                withCredentials([
+                    string(credentialsId: 'ec2-host', variable: 'SECRET_EC2_HOST'),
+                    string(credentialsId: 'mongo-uri-prod', variable: 'SECRET_MONGO_URI'),
+                    string(credentialsId: 'mongo-root-user', variable: 'SECRET_MONGO_USER'),
+                    string(credentialsId: 'mongo-root-pass', variable: 'SECRET_MONGO_PASS'),
+                    string(credentialsId: 'flask-secret-key', variable: 'SECRET_FLASK_KEY')
+                ]) {
+                    script { env.TARGET_EC2 = SECRET_EC2_HOST }
+                    sshagent(['ec2-ssh-key']) {
+                        sh """
+                            scp -r -o StrictHostKeyChecking=no docker-compose.yml nginx ${SECRET_EC2_HOST}:${APP_DIR}/
+                            ssh -o StrictHostKeyChecking=no ${SECRET_EC2_HOST} '
+                                cd ${APP_DIR} &&
+                                cat << EOF > .env.prod
+                                MONGO_INITDB_ROOT_USERNAME=${SECRET_MONGO_USER}
+                                MONGO_INITDB_ROOT_PASSWORD=${SECRET_MONGO_PASS}
+                                MONGO_URI=${SECRET_MONGO_URI}
+                                SECRET_KEY=${SECRET_FLASK_KEY}
+                                IMAGE_URI=${env.IMAGE_URI}
+                                EOF
+                                chmod 600 .env.prod &&
+                                aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${ECR_REGISTRY} &&
+                                docker compose --env-file .env.prod pull web &&
+                                docker compose --env-file .env.prod up -d --remove-orphans &&
+                                docker image prune -f
+                            '
+                        """
+                    }
+                }
+            }
+        }
+
+        stage('Health Check over TLS') {
+            when {
+                expression { return env.DEPLOY_BRANCH == 'main' }
+            }
+            steps {
+                script { env.CURRENT_STAGE = 'Health Check over TLS' }
+                withCredentials([string(credentialsId: 'ec2-health-url', variable: 'SECRET_HEALTH_URL')]) {
+                    script { env.TARGET_URL = SECRET_HEALTH_URL }
+                    sh """
+                        echo "Polling ${SECRET_HEALTH_URL}..."
+                        for i in {1..12}; do
+                            STATUS=\$(curl -s -o /dev/null -w "%{http_code}" ${SECRET_HEALTH_URL} || true)
+                            if [ "\$STATUS" -eq 200 ]; then
+                                echo "Deployment verified: ${SECRET_HEALTH_URL} returned HTTP 200!"
+                                exit 0
+                            fi
+                            echo "Attempt \$i/12: HTTP \$STATUS — retrying in 5s..."
+                            sleep 5
+                        done
+                        echo "Health check failed after 60s."
+                        exit 1
+                    """
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            sh "docker rmi ${env.IMAGE_URI} || true"
+        }
+        success {
+            mail(
+                to: "${NOTIFY_EMAIL}",
+                subject: "[SUCCESS] Deployed ${ECR_REPO} (${env.IMAGE_TAG}) on ${env.DEPLOY_BRANCH}",
+                body: """\
+                    DEPLOYMENT SUCCEEDED
+
+                    - Outcome: SUCCESS
+                    - Git Branch: ${env.DEPLOY_BRANCH}
+                    - Git Commit SHA: ${env.GIT_SHA}
+                    - ECR Image Tag: ${env.IMAGE_URI}
+                    - EC2 Target Updated: ${env.TARGET_EC2 ?: 'N/A'} (${env.TARGET_URL ?: 'N/A'})
+                    - Pipeline Run: ${env.BUILD_URL}
+                """.stripIndent()
+            )
+        }
+        failure {
+            script {
+                if (env.CURRENT_STAGE in ['Deploy to EC2 via SSH', 'Health Check over TLS']) {
+                    withCredentials([string(credentialsId: 'ec2-host', variable: 'SECRET_EC2_HOST')]) {
+                        sshagent(['ec2-ssh-key']) {
+                            sh "ssh -o StrictHostKeyChecking=no ${SECRET_EC2_HOST} 'cd ${APP_DIR} && docker compose --env-file .env.prod logs --tail=40 web nginx' || true"
+                        }
+                    }
+                }
+            }
+            mail(
+                to: "${NOTIFY_EMAIL}",
+                subject: "[FAILURE] Pipeline Failed at Stage '${env.CURRENT_STAGE}' (${env.DEPLOY_BRANCH} @ ${env.GIT_SHA ?: 'N/A'})",
+                body: """\
+                    DEPLOYMENT FAILED
+
+                    - Outcome: FAILURE
+                    - Failed Stage: ${env.CURRENT_STAGE}
+                    - Git Branch: ${env.DEPLOY_BRANCH ?: 'Unknown'}
+                    - Git Commit SHA: ${env.GIT_SHA ?: 'Unknown'}
+                    - Console Logs (Investigate Here): ${env.BUILD_URL}console
+                """.stripIndent()
+            )
+        }
+    }
+}
+

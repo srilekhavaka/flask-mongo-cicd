@@ -32,17 +32,19 @@ pipeline {
         }
 
         stage('Test (pytest)') {
-            steps {
-                script { env.CURRENT_STAGE = 'Test (pytest)' }
-                sh '''
-                    python3 -m venv venv
-                    . venv/bin/activate
-                    pip install --upgrade pip
-                    pip install -r requirements.txt pytest
-                    MONGO_URI="mongodb://localhost:27017/testdb" SECRET_KEY="ci-test-key" pytest -v
-                '''
-            }
-        }
+          steps {
+              script { env.CURRENT_STAGE = 'Test (pytest)' }
+              sh '''
+                  docker run --rm \
+                    -v "$PWD":/app \
+                    -w /app \
+                    -e MONGO_URI="mongodb://localhost:27017/testdb" \
+                    -e SECRET_KEY="ci-test-key" \
+                    python:3.10-slim \
+                    sh -c "pip install --no-cache-dir -r requirements.txt pytest && pytest -v"
+              '''
+          }
+      }
 
         stage('Build & Tag Image') {
             steps {

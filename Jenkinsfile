@@ -132,23 +132,23 @@ pipeline {
                 expression { return env.DEPLOY_BRANCH == 'main' }
             }
             steps {
-                script { env.CURRENT_STAGE = 'Health Check over TLS' }
-                withCredentials([string(credentialsId: CRED_HEALTH_URL, variable: 'SECRET_HEALTH_URL')]) {
-                    script { env.TARGET_URL = SECRET_HEALTH_URL }
-                    sh '''
-                        echo "Polling $SECRET_HEALTH_URL..."
-                        for i in {1..12}; do
-                            STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$SECRET_HEALTH_URL" || true)
-                            if [ "$STATUS" -eq 200 ]; then
-                                echo "Deployment verified: $SECRET_HEALTH_URL returned HTTP 200!"
-                                exit 0
-                            fi
-                            echo "Attempt $i/12: HTTP $STATUS — retrying in 5s..."
-                            sleep 5
-                        done
-                        echo "Health check failed after 60s."
-                        exit 1
-                    '''
+               script { env.CURRENT_STAGE = 'Health Check over TLS' }
+               withCredentials([string(credentialsId: CRED_HEALTH_URL, variable: 'SECRET_HEALTH_URL')]) {
+                  script { env.TARGET_URL = SECRET_HEALTH_URL }
+                  sh '''
+                      echo "Polling $SECRET_HEALTH_URL..."
+                      for i in $(seq 1 12); do
+                          STATUS=$(curl -s -L -o /dev/null -w "%{http_code}" "$SECRET_HEALTH_URL" || true)
+                          if [ "$STATUS" -eq 200 ]; then
+                              echo "Deployment verified: $SECRET_HEALTH_URL returned HTTP 200!"
+                              exit 0
+                          fi
+                          echo "Attempt $i/12: HTTP $STATUS — retrying in 5s..."
+                          sleep 5
+                      done
+                      echo "Health check failed after 60s."
+                      exit 1
+                  '''
                 }
             }
         }

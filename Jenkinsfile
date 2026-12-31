@@ -20,6 +20,7 @@ pipeline {
         CRED_MONGO_USER = 'srilekha-mongo-root-user'
         CRED_MONGO_PASS = 'srilekha-mongo-root-pass'
         CRED_FLASK_KEY  = 'srilekha-flask-secret-key'
+        CRED_GMAIL_PASS = 'srilekha-gmail-app-password'
     }
 
     stages {
@@ -159,24 +160,14 @@ pipeline {
             sh 'docker rmi "$IMAGE_URI" || true'
         }
         success {
-            script {
-                try {
-                    mail(
-                        to: NOTIFY_EMAIL,
-                        subject: '[SUCCESS] Deployed ' + ECR_REPO + ' (' + env.IMAGE_TAG + ') on ' + env.DEPLOY_BRANCH,
-                        body: [
-                            'DEPLOYMENT SUCCEEDED',
-                            '',
-                            '- Outcome: SUCCESS',
-                            '- Git Branch: ' + env.DEPLOY_BRANCH,
-                            '- Git Commit SHA: ' + env.GIT_SHA,
-                            '- ECR Image Tag: ' + ECR_REPO + ':' + env.IMAGE_TAG,
-                            '- EC2 Target Updated: ' + (env.TARGET_EC2 ?: 'N/A') + ' (' + (env.TARGET_URL ?: 'N/A') + ')',
-                            '- Pipeline Run: ' + env.BUILD_URL
-                        ].join('\n')
-                    )
-                } catch (Exception e) {
-                    echo "Email notification skipped (SMTP timeout on Jenkins server): ${e.message}"
+            withCredentials([string(credentialsId: CRED_GMAIL_PASS, variable: 'GMAIL_APP_PASS')]) {
+                withEnv([
+                    "EMAIL_SUBJECT=[SUCCESS] Deployed ${ECR_REPO} (${env.IMAGE_TAG}) on ${env.DEPLOY_BRANCH}",
+                    "EMAIL_BODY=DEPLOYMENT SUCCEEDED\n\n- Outcome: SUCCESS\n- Git Branch: ${env.DEPLOY_BRANCH}\n- Git Commit SHA: ${env.GIT_SHA}\n- ECR Image Tag: ${ECR_REPO}:${env.IMAGE_TAG}\n- EC2 Target Updated: ${env.TARGET_EC2 ?: 'N/A'} (${env.TARGET_URL ?: 'N/A'})\n- Pipeline Run: ${env.BUILD_URL}"
+                ]) {
+                    sh '''
+                        python3 -c 'import os, smtplib; from email.message import EmailMessage; msg = EmailMessage(); msg["From"] = msg["To"] = os.environ["NOTIFY_EMAIL"]; msg["Subject"] = os.environ["EMAIL_SUBJECT"]; msg.set_content(os.environ["EMAIL_BODY"]); s = smtplib.SMTP_SSL("smtp." + "gmail.com", 465, timeout=20); s.login(os.environ["NOTIFY_EMAIL"], os.environ["GMAIL_APP_PASS"]); s.send_message(msg); s.quit(); print("Success email sent!")'
+                    '''
                 }
             }
         }
@@ -189,24 +180,17 @@ pipeline {
                         }
                     }
                 }
-                try {
-                    mail(
-                        to: NOTIFY_EMAIL,
-                        subject: "[FAILURE] Pipeline Failed at Stage '" + env.CURRENT_STAGE + "' (" + (env.DEPLOY_BRANCH ?: 'Unknown') + ' @ ' + (env.GIT_SHA ?: 'N/A') + ')',
-                        body: [
-                            'DEPLOYMENT FAILED',
-                            '',
-                            '- Outcome: FAILURE',
-                            '- Failed Stage: ' + env.CURRENT_STAGE,
-                            '- Git Branch: ' + (env.DEPLOY_BRANCH ?: 'Unknown'),
-                            '- Git Commit SHA: ' + (env.GIT_SHA ?: 'Unknown'),
-                            '- Console Logs (Investigate Here): ' + env.BUILD_URL + 'console'
-                        ].join('\n')
-                    )
-                } catch (Exception e) {
-                    echo "Failure email notification skipped (SMTP timeout on Jenkins server): ${e.message}"
+            }
+            withCredentials([string(credentialsId: CRED_GMAIL_PASS, variable: 'GMAIL_APP_PASS')]) {
+                withEnv([
+                    "EMAIL_SUBJECT=[FAILURE] Pipeline Failed at Stage '${env.CURRENT_STAGE}' (${env.DEPLOY_BRANCH ?: 'Unknown'} @ ${env.GIT_SHA ?: 'N/A'})",
+                    "EMAIL_BODY=DEPLOYMENT FAILED\n\n- Outcome: FAILURE\n- Failed Stage: ${env.CURRENT_STAGE}\n- Git Branch: ${env.DEPLOY_BRANCH ?: 'Unknown'}\n- Git Commit SHA: ${env.GIT_SHA ?: 'Unknown'}\n- Console Logs (Investigate Here): ${env.BUILD_URL}console"
+                ]) {
+                    sh '''
+                        python3 -c 'import os, smtplib; from email.message import EmailMessage; msg = EmailMessage(); msg["From"] = msg["To"] = os.environ["NOTIFY_EMAIL"]; msg["Subject"] = os.environ["EMAIL_SUBJECT"]; msg.set_content(os.environ["EMAIL_BODY"]); s = smtplib.SMTP_SSL("smtp." + "gmail.com", 465, timeout=20); s.login(os.environ["NOTIFY_EMAIL"], os.environ["GMAIL_APP_PASS"]); s.send_message(msg); s.quit(); print("Failure email sent!")'
+                    '''
                 }
             }
         }
     }
-}
+}   

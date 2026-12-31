@@ -132,80 +132,81 @@ pipeline {
                 expression { return env.DEPLOY_BRANCH == 'main' }
             }
             steps {
-               script { env.CURRENT_STAGE = 'Health Check over TLS' }
-               withCredentials([string(credentialsId: CRED_HEALTH_URL, variable: 'SECRET_HEALTH_URL')]) {
-                  script { env.TARGET_URL = SECRET_HEALTH_URL }
-                  sh '''
-                      echo "Polling $SECRET_HEALTH_URL..."
-                      for i in $(seq 1 12); do
-                          STATUS=$(curl -s -L -o /dev/null -w "%{http_code}" "$SECRET_HEALTH_URL" || true)
-                          if [ "$STATUS" -eq 200 ]; then
-                              echo "Deployment verified: $SECRET_HEALTH_URL returned HTTP 200!"
-                              exit 0
-                          fi
-                          echo "Attempt $i/12: HTTP $STATUS — retrying in 5s..."
-                          sleep 5
-                      done
-                      echo "Health check failed after 60s."
-                      exit 1
-                  '''
+                script { env.CURRENT_STAGE = 'Health Check over TLS' }
+                withCredentials([string(credentialsId: CRED_HEALTH_URL, variable: 'SECRET_HEALTH_URL')]) {
+                    script { env.TARGET_URL = SECRET_HEALTH_URL }
+                    sh '''
+                        echo "Polling $SECRET_HEALTH_URL..."
+                        for i in $(seq 1 12); do
+                            STATUS=$(curl -s -L -o /dev/null -w "%{http_code}" "$SECRET_HEALTH_URL" || true)
+                            if [ "$STATUS" -eq 200 ]; then
+                                echo "Deployment verified: $SECRET_HEALTH_URL returned HTTP 200!"
+                                exit 0
+                            fi
+                            echo "Attempt $i/12: HTTP $STATUS — retrying in 5s..."
+                            sleep 5
+                        done
+                        echo "Health check failed after 60s."
+                        exit 1
+                    '''
                 }
             }
         }
     }
 
     post {
-      always {
-          sh 'docker rmi "$IMAGE_URI" || true'
-      }
-      success {
-          script {
-              try {
-                  mail(
-                      to: NOTIFY_EMAIL,
-                      subject: '[SUCCESS] Deployed ' + ECR_REPO + ' (' + env.IMAGE_TAG + ') on ' + env.DEPLOY_BRANCH,
-                      body: [
-                          'DEPLOYMENT SUCCEEDED',
-                          '',
-                          '- Outcome: SUCCESS',
-                          '- Git Branch: ' + env.DEPLOY_BRANCH,
-                          '- Git Commit SHA: ' + env.GIT_SHA,
-                          '- ECR Image Tag: ' + ECR_REPO + ':' + env.IMAGE_TAG,
-                          '- EC2 Target Updated: ' + (env.TARGET_EC2 ?: 'N/A') + ' (' + (env.TARGET_URL ?: 'N/A') + ')',
-                          '- Pipeline Run: ' + env.BUILD_URL
-                      ].join('\n')
-                  )
-              } catch (Exception e) {
-                  echo "Email notification skipped (SMTP timeout on Jenkins server): ${e.message}"
-              }
-          }
-      }
-      failure {
-          script {
-              if (env.CURRENT_STAGE in ['Deploy to EC2 via SSH', 'Health Check over TLS']) {
-                  withCredentials([string(credentialsId: CRED_EC2_HOST, variable: 'SECRET_EC2_HOST')]) {
-                      sshagent([CRED_EC2_KEY]) {
-                          sh 'ssh -o StrictHostKeyChecking=no -o ConnectTimeout=15 "$SECRET_EC2_HOST" "cd \'$APP_DIR\' && docker compose --env-file .env.prod logs --tail=40 web nginx" || true'
-                      }
-                  }
-              }
-              try {
-                  mail(
-                      to: NOTIFY_EMAIL,
-                      subject: "[FAILURE] Pipeline Failed at Stage '" + env.CURRENT_STAGE + "' (" + (env.DEPLOY_BRANCH ?: 'Unknown') + ' @ ' + (env.GIT_SHA ?: 'N/A') + ')',
-                      body: [
-                          'DEPLOYMENT FAILED',
-                          '',
-                          '- Outcome: FAILURE',
-                          '- Failed Stage: ' + env.CURRENT_STAGE,
-                          '- Git Branch: ' + (env.DEPLOY_BRANCH ?: 'Unknown'),
-                          '- Git Commit SHA: ' + (env.GIT_SHA ?: 'Unknown'),
-                          '- Console Logs (Investigate Here): ' + env.BUILD_URL + 'console'
-                      ].join('\n')
-                  )
-              } catch (Exception e) {
-                  echo "Failure email notification skipped (SMTP timeout on Jenkins server): ${e.message}"
-              }
-          }
-      }
-  }
+        always {
+            sh 'docker rmi "$IMAGE_URI" || true'
+        }
+        success {
+            script {
+                try {
+                    mail(
+                        to: NOTIFY_EMAIL,
+                        subject: '[SUCCESS] Deployed ' + ECR_REPO + ' (' + env.IMAGE_TAG + ') on ' + env.DEPLOY_BRANCH,
+                        body: [
+                            'DEPLOYMENT SUCCEEDED',
+                            '',
+                            '- Outcome: SUCCESS',
+                            '- Git Branch: ' + env.DEPLOY_BRANCH,
+                            '- Git Commit SHA: ' + env.GIT_SHA,
+                            '- ECR Image Tag: ' + ECR_REPO + ':' + env.IMAGE_TAG,
+                            '- EC2 Target Updated: ' + (env.TARGET_EC2 ?: 'N/A') + ' (' + (env.TARGET_URL ?: 'N/A') + ')',
+                            '- Pipeline Run: ' + env.BUILD_URL
+                        ].join('\n')
+                    )
+                } catch (Exception e) {
+                    echo "Email notification skipped (SMTP timeout on Jenkins server): ${e.message}"
+                }
+            }
+        }
+        failure {
+            script {
+                if (env.CURRENT_STAGE in ['Deploy to EC2 via SSH', 'Health Check over TLS']) {
+                    withCredentials([string(credentialsId: CRED_EC2_HOST, variable: 'SECRET_EC2_HOST')]) {
+                        sshagent([CRED_EC2_KEY]) {
+                            sh 'ssh -o StrictHostKeyChecking=no -o ConnectTimeout=15 "$SECRET_EC2_HOST" "cd \'$APP_DIR\' && docker compose --env-file .env.prod logs --tail=40 web nginx" || true'
+                        }
+                    }
+                }
+                try {
+                    mail(
+                        to: NOTIFY_EMAIL,
+                        subject: "[FAILURE] Pipeline Failed at Stage '" + env.CURRENT_STAGE + "' (" + (env.DEPLOY_BRANCH ?: 'Unknown') + ' @ ' + (env.GIT_SHA ?: 'N/A') + ')',
+                        body: [
+                            'DEPLOYMENT FAILED',
+                            '',
+                            '- Outcome: FAILURE',
+                            '- Failed Stage: ' + env.CURRENT_STAGE,
+                            '- Git Branch: ' + (env.DEPLOY_BRANCH ?: 'Unknown'),
+                            '- Git Commit SHA: ' + (env.GIT_SHA ?: 'Unknown'),
+                            '- Console Logs (Investigate Here): ' + env.BUILD_URL + 'console'
+                        ].join('\n')
+                    )
+                } catch (Exception e) {
+                    echo "Failure email notification skipped (SMTP timeout on Jenkins server): ${e.message}"
+                }
+            }
+        }
+    }
+}
